@@ -1,0 +1,79 @@
+plugins {
+    id 'io.spring.dependency-management' version '1.0.15.RELEASE'
+    id 'maven-publish'
+    id 'java-library'
+}
+
+group = 'com.common'
+version = '0.0.1'
+
+sourceCompatibility = JavaVersion.VERSION_17
+targetCompatibility = JavaVersion.VERSION_17
+
+repositories {
+    mavenCentral()
+}
+
+dependencyManagement {
+    imports {
+        mavenBom "org.springframework.boot:spring-boot-dependencies:3.5.6"
+    }
+}
+
+dependencies {
+    compileOnly 'org.projectlombok:lombok:1.18.30'
+    annotationProcessor 'org.projectlombok:lombok:1.18.30'
+    testCompileOnly 'org.projectlombok:lombok:1.18.30'
+    testAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-aop'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+jar {
+    enabled = true
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+            java.withSourcesJar()
+
+            versionMapping {
+                usage('java-api') {
+                    fromResolutionOf('runtimeClasspath')
+                }
+                usage('java-runtime') {
+                    fromResolutionOf('runtimeClasspath')
+                }
+            }
+        }
+    }
+    repositories {
+        maven {
+            name 'nexus'
+            def releasesRepoUrl = 'http://{nexusURL}/repository/releases/'
+            def snapshotsRepoUrl = 'http://{nexusURL}/repository/snapshots/'
+            allowInsecureProtocol = true
+            if (version.endsWith("SNAPSHOT")) {
+                url = uri(snapshotsRepoUrl)
+                credentials {
+                    username = project.findProperty("repoSnapshotUser") ?: System.getenv("REPO_SNAPSHOT_USER") ?: ""
+                    password = project.findProperty("repoSnapshotPass") ?: System.getenv("REPO_SNAPSHOT_PASS") ?: ""
+                }
+            } else {
+                url = uri(releasesRepoUrl)
+                credentials {
+                    username = project.findProperty("repoReleaseUser") ?: System.getenv("REPO_RELEASE_USER") ?: ""
+                    password = project.findProperty("repoReleasePass") ?: System.getenv("REPO_RELEASE_PASS") ?: ""
+                }
+            }
+        }
+    }
+}
