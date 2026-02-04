@@ -2,10 +2,10 @@ package com.common.redission.lock.configuration;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-@ConfigurationProperties(prefix = "spring.data.redis")
+@ConfigurationProperties(prefix = "aws.redis")
 public record ApiLockRedisProperties(
-        String host,
+        String primary,
+        String replica,
         int port,
-        String password
-) {
-}
+        int database
+) {}
