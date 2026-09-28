@@ -15,8 +15,7 @@ public @interface ApiLock {
     int timeoutInMillis() default (60 * 1000) * 2;
 
     /**
-     * 락 획득 실패 시 재시도 횟수
-     * 기본값 3. 0이면 1회 시도 후 바로 실패 처리
+     * 락 획득 실패 시 재시도 횟수. 0이면 1회 시도 후 바로 실패 처리
      */
     int retry() default 3;
 
@@ -30,4 +29,9 @@ public @interface ApiLock {
      * 기본 생성 규칙 대신 사용할 커스텀 락 키
      */
     String customLockKeyPrefix() default "";
+
+    /**
+     * 락 획득 실패 혹은 서킷 오픈 시 적용할 대처 정책
+     */
+    FallbackPolicy fallbackPolicy() default FallbackPolicy.BYPASS;
 }

@@ -12,6 +12,9 @@ import io.lettuce.core.resource.DefaultClientResources;
 import io.lettuce.core.resource.Delay;
 import io.lettuce.core.resource.DirContextDnsResolver;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.Redisson;
+import org.redisson.api.RedissonClient;
+import org.redisson.config.Config;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -41,23 +44,46 @@ public class ApiLockRedisAutoConfiguration {
     private String redisAuthTokenSecretId;
 
     @Bean("apiLockSecretsManagerClient")
+    @ConditionalOnMissingBean(name = "apiLockSecretsManagerClient")
     public SecretsManagerClient secretsManagerClient() {
-        return SecretsManagerClient.builder().region(Region.AP_NORTHEAST_2).build();
+        try {
+            return SecretsManagerClient.builder().region(Region.AP_NORTHEAST_2).build();
+        } catch (Exception e) {
+            log.warn("Failed to initialize AWS SecretsManagerClient. Secrets Manager won't be accessible.", e);
+            return null;
+        }
     }
 
     @Bean
     @ConditionalOnMissingBean
     public RedisUserSecret apiLockRedisSecret(
+            ApiLockRedisProperties properties,
             @Qualifier("apiLockSecretsManagerClient") SecretsManagerClient secretsManagerClient,
             ObjectMapper objectMapper
     ) {
+        if (properties.password() != null && !properties.password().isBlank()) {
+            log.info("Redis password is directly configured. Bypassing AWS Secrets Manager.");
+            return new RedisUserSecret(null, properties.password());
+        }
+
+        if (redisAuthTokenSecretId == null || redisAuthTokenSecretId.isBlank()) {
+            log.info("No Redis password or AWS Secret ID configured. Using empty password.");
+            return new RedisUserSecret(null, "");
+        }
+
+        if (secretsManagerClient == null) {
+            log.warn("SecretsManagerClient is null, but Secret ID is configured. Failed to fetch token. Using empty password.");
+            return new RedisUserSecret(null, "");
+        }
+
         try {
             String secretString = secretsManagerClient
                     .getSecretValue(GetSecretValueRequest.builder().secretId(redisAuthTokenSecretId).build())
                     .secretString();
 
             if (secretString.trim().startsWith("{")) {
-                Map<String, String> map = objectMapper.readValue(secretString, new TypeReference<Map<String, String>>() {});
+                Map<String, String> map = objectMapper.readValue(secretString, new TypeReference<Map<String, String>>() {
+                });
                 String token = map.getOrDefault("auth_token", map.values().iterator().next());
                 return new RedisUserSecret(null, token);
             }
@@ -67,6 +93,48 @@ public class ApiLockRedisAutoConfiguration {
             log.error("Failed to fetch Redis secret from AWS Secrets Manager", e);
             throw new RuntimeException("Redis Auth Token Fetch Failed", e);
         }
+    }
+
+    protected Config buildRedissonConfig(ApiLockRedisProperties properties, RedisUserSecret redisUserSecret) {
+        Config config = new Config();
+
+        boolean isSingle = properties.replica() == null || properties.replica().isBlank() || properties.primary().equals(properties.replica());
+        String protocol = properties.useSsl() ? "rediss://" : "redis://";
+
+        if (isSingle) {
+            var singleConfig = config.useSingleServer()
+                    .setAddress(protocol + properties.primary() + ":" + properties.port())
+                    .setDatabase(properties.database())
+                    .setConnectTimeout(1000)
+                    .setTimeout(1000);
+
+            if (null != redisUserSecret.authToken() && !redisUserSecret.authToken().isBlank()) {
+                singleConfig.setPassword(redisUserSecret.authToken());
+            }
+        } else {
+            var masterSlaveConfig = config.useMasterSlaveServers()
+                    .setMasterAddress(protocol + properties.primary() + ":" + properties.port())
+                    .addSlaveAddress(protocol + properties.replica() + ":" + properties.port())
+                    .setDatabase(properties.database())
+                    .setConnectTimeout(1000)
+                    .setTimeout(1000);
+
+            if (redisUserSecret.authToken() != null && !redisUserSecret.authToken().isBlank()) {
+                masterSlaveConfig.setPassword(redisUserSecret.authToken());
+            }
+        }
+
+        return config;
+    }
+
+    @Bean(name = "apiLockRedissonClient", destroyMethod = "shutdown")
+    @ConditionalOnMissingBean(name = "apiLockRedissonClient")
+    public RedissonClient apiLockRedissonClient(
+            ApiLockRedisProperties properties,
+            RedisUserSecret redisUserSecret
+    ) {
+        Config config = buildRedissonConfig(properties, redisUserSecret);
+        return Redisson.create(config);
     }
 
     @Bean(name = "apiLockConnectionFactory")
@@ -91,7 +159,7 @@ public class ApiLockRedisAutoConfiguration {
                         500, TimeUnit.MILLISECONDS))
                 .build();
 
-        LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
+        LettuceClientConfiguration.LettuceClientConfigurationBuilder clientConfigBuilder = LettuceClientConfiguration.builder()
                 .clientResources(clientResources)
                 .clientOptions(ClientOptions.builder()
                         .socketOptions(SocketOptions.builder()
@@ -101,18 +169,22 @@ public class ApiLockRedisAutoConfiguration {
                                 .fixedTimeout(Duration.ofSeconds(3))
                                 .build())
                         .build())
-                .readFrom(ReadFrom.MASTER) // 분산 락은 반드시 Master 에서만 수행
+                .readFrom(ReadFrom.MASTER)
                 .commandTimeout(Duration.ofSeconds(3))
-                .shutdownTimeout(Duration.ofSeconds(2))
-                .useSsl()
-                .build();
+                .shutdownTimeout(Duration.ofSeconds(2));
 
-        return new LettuceConnectionFactory(config, clientConfig);
+        if (properties.useSsl()) {
+            clientConfigBuilder.useSsl();
+        }
+
+        return new LettuceConnectionFactory(config, clientConfigBuilder.build());
     }
 
     @Bean(name = "apiLockRedisTemplate")
     @ConditionalOnMissingBean(name = "apiLockRedisTemplate")
-    public RedisTemplate<String, Object> apiLockRedisTemplate(@Qualifier("apiLockConnectionFactory") LettuceConnectionFactory apiLockConnectionFactory) {
+    public RedisTemplate<String, Object> apiLockRedisTemplate(
+            @Qualifier("apiLockConnectionFactory") LettuceConnectionFactory apiLockConnectionFactory
+    ) {
         RedisTemplate<String, Object> template = new RedisTemplate<>();
         template.setConnectionFactory(apiLockConnectionFactory);
 
@@ -125,9 +197,9 @@ public class ApiLockRedisAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public GlobalApiLockableAspect globalApiLockableAspect(
-            @Qualifier("apiLockRedisTemplate") RedisTemplate<String, Object> redisTemplate,
+            @Qualifier("apiLockRedissonClient") RedissonClient redissonClient,
             @Value("${spring.application.name:application}") String applicationName
     ) {
-        return new GlobalApiLockableAspect(redisTemplate, applicationName);
+        return new GlobalApiLockableAspect(redissonClient, applicationName);
     }
 }

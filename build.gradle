@@ -20,6 +20,7 @@ dependencies {
     testAnnotationProcessor 'org.projectlombok:lombok:1.18.30'
 
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    implementation 'org.redisson:redisson-spring-boot-starter:3.31.0'
 
     implementation platform('org.springframework.boot:spring-boot-dependencies:3.2.2')
     implementation platform('software.amazon.awssdk:bom:2.29.12')
